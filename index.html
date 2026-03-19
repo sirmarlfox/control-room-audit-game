@@ -120,33 +120,56 @@ function toIso(x, y) {
   };
 }
 
-// Helper: Draw an isometric block
-function drawIsoBlock(x, y, size, height, color, isDone) {
-  const top = toIso(x, y);
-  const left = toIso(x - size, y);
-  const right = toIso(x + size, y);
-  const bottom = toIso(x, y + size);
-  const pTop = top.sy - height, pLeft = left.sy - height, pRight = right.sy - height, pBottom = bottom.sy - height;
-
-  // Left Face
-  ctx.fillStyle = isDone ? '#06100a' : adjustColor(color, -40);
-  ctx.beginPath(); ctx.moveTo(left.sx, left.sy); ctx.lineTo(bottom.sx, bottom.sy); ctx.lineTo(bottom.sx, pBottom); ctx.lineTo(left.sx, pLeft); ctx.fill();
-  
-  // Right Face
-  ctx.fillStyle = isDone ? '#0a1a10' : adjustColor(color, -20);
-  ctx.beginPath(); ctx.moveTo(bottom.sx, bottom.sy); ctx.lineTo(right.sx, right.sy); ctx.lineTo(right.sx, pRight); ctx.lineTo(bottom.sx, pBottom); ctx.fill();
-
-  // Top Face
-  ctx.fillStyle = isDone ? '#0e2416' : color;
-  ctx.beginPath(); ctx.moveTo(top.sx, pTop); ctx.lineTo(right.sx, pRight); ctx.lineTo(bottom.sx, pBottom); ctx.lineTo(left.sx, pLeft); ctx.fill();
-  
-  // Outline
-  ctx.strokeStyle = isDone ? '#3fb950' : '#ffffff22';
-  ctx.lineWidth = 2; ctx.stroke();
+// A working color adjuster to create 3D shading
+function adjustColor(hex, amount) {
+  return '#' + hex.replace(/^#/, '').match(/.{2}/g).map(c => 
+    Math.max(0, Math.min(255, parseInt(c, 16) + amount)).toString(16).padStart(2, '0')
+  ).join('');
 }
 
-function adjustColor(color, amount) {
-  return color; // Simplified for prototype, assume solid hex
+// Fixed Isometric Math: Calculates all 4 corners of the base, then pulls them straight up
+function drawIsoBlock(cx, cy, radius, zHeight, color, isDone) {
+  // 1. Calculate the 4 corners of the base in cartesian coordinates
+  const pTop = toIso(cx - radius, cy - radius);
+  const pRight = toIso(cx + radius, cy - radius);
+  const pBottom = toIso(cx + radius, cy + radius);
+  const pLeft = toIso(cx - radius, cy + radius);
+
+  // 2. Shift them up by zHeight to get the top face corners
+  const tTop = { sx: pTop.sx, sy: pTop.sy - zHeight };
+  const tRight = { sx: pRight.sx, sy: pRight.sy - zHeight };
+  const tBottom = { sx: pBottom.sx, sy: pBottom.sy - zHeight };
+  const tLeft = { sx: pLeft.sx, sy: pLeft.sy - zHeight };
+
+  ctx.strokeStyle = isDone ? '#3fb950' : 'rgba(255,255,255,0.1)';
+  ctx.lineWidth = 1;
+
+  // LEFT FACE (Darkest shading)
+  ctx.fillStyle = isDone ? '#06100a' : adjustColor(color, -50);
+  ctx.beginPath();
+  ctx.moveTo(pLeft.sx, pLeft.sy);
+  ctx.lineTo(pBottom.sx, pBottom.sy);
+  ctx.lineTo(tBottom.sx, tBottom.sy);
+  ctx.lineTo(tLeft.sx, tLeft.sy);
+  ctx.fill(); ctx.stroke();
+
+  // RIGHT FACE (Medium shading)
+  ctx.fillStyle = isDone ? '#0a1a10' : adjustColor(color, -25);
+  ctx.beginPath();
+  ctx.moveTo(pBottom.sx, pBottom.sy);
+  ctx.lineTo(pRight.sx, pRight.sy);
+  ctx.lineTo(tRight.sx, tRight.sy);
+  ctx.lineTo(tBottom.sx, tBottom.sy);
+  ctx.fill(); ctx.stroke();
+
+  // TOP FACE (Lightest / True color)
+  ctx.fillStyle = isDone ? '#0e2416' : color;
+  ctx.beginPath();
+  ctx.moveTo(tTop.sx, tTop.sy);
+  ctx.lineTo(tRight.sx, tRight.sy);
+  ctx.lineTo(tBottom.sx, tBottom.sy);
+  ctx.lineTo(tLeft.sx, tLeft.sy);
+  ctx.fill(); ctx.stroke();
 }
 
 window.addEventListener('keydown', e => {
