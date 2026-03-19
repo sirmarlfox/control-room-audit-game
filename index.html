@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Control Room Breach — Isometric Prototype</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #0d1117; --surface: #161b22; --border: #30363d;
+      --green: #3fb950; --red: #f85149; --amber: #d29922;
+      --text: #e6edf3; --text-muted: #8b949e;
+    }
+    body { background: var(--bg); color: var(--text); font-family: sans-serif; overflow: hidden; }
+    #game-canvas { display: block; width: 100vw; height: 100vh; background-color: #1a202c; }
+    
+    /* UI Overlays */
+    .overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; display: flex; flex-direction: column; }
+    .hud-top { padding: 15px 25px; display: flex; justify-content: space-between; background: rgba(22, 27, 34, 0.85); border-bottom: 1px solid var(--border); pointer-events: auto; }
+    .controls-hint { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.7); padding: 10px 20px; border-radius: 8px; font-size: 14px; text-align: center; border: 1px solid var(--border); }
+    
+    /* Modals */
+    .modal { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 25px; width: 90%; max-width: 500px; display: none; pointer-events: auto; z-index: 100; box-shadow: 0 10px 30px rgba(0,0,0,0.8); }
+    .modal.active { display: block; }
+    .modal-backdrop { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.6); display: none; pointer-events: auto; z-index: 99; }
+    .modal-backdrop.active { display: block; }
+    
+    h2 { margin-bottom: 10px; }
+    p { color: var(--text-muted); font-size: 14px; margin-bottom: 15px; line-height: 1.5; }
+    .btn { padding: 10px 20px; border-radius: 6px; border: none; font-weight: bold; cursor: pointer; margin-right: 10px; }
+    .btn-green { background: var(--green); color: #000; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .evidence-box { background: #0a1a10; border-left: 4px solid var(--green); padding: 15px; margin: 15px 0; font-size: 14px; }
+  </style>
+</head>
+<body>
+
+  <canvas id="game-canvas"></canvas>
+
+  <div class="overlay" id="hud" style="display:none;">
+    <div class="hud-top">
+      <div><strong>NorthBridge Office Floor</strong></div>
+      <div>Budget: <strong style="color:var(--amber); font-size:18px;" id="hud-budget">12</strong> pts</div>
+    </div>
+    <div class="controls-hint"><strong>WASD</strong> to Move &nbsp;|&nbsp; <strong>E</strong> to Investigate &nbsp;|&nbsp; <strong>C</strong> for Clipboard</div>
+  </div>
+
+  <div class="modal-backdrop" id="backdrop"></div>
+
+  <div class="modal active" id="m-intro">
+    <h2 style="color:var(--green)">Control Room Breach</h2>
+    <p>Client data has been found on a personal cloud account. You are the IS Auditor. Walk the isometric office floor to investigate systems.</p>
+    <button class="btn btn-green" onclick="startGame()">Start Investigation</button>
+  </div>
+
+  <div class="modal" id="m-interact">
+    <h2 id="room-name">Room Name</h2>
+    <p id="room-desc">Description</p>
+    <div id="room-evidence" class="evidence-box" style="display:none;"></div>
+    <button class="btn btn-green" id="btn-investigate" onclick="processInvestigation()">Investigate</button>
+    <button class="btn" onclick="closeModals()">Close</button>
+  </div>
+
+  <div class="modal" id="m-clipboard">
+    <h2>Audit Clipboard</h2>
+    <div id="clip-findings" style="margin-bottom: 20px; font-size: 13px; color: var(--text-muted); max-height: 200px; overflow-y: auto;"></div>
+    <hr style="border-color:var(--border); margin: 15px 0;">
+    <button class="btn" style="background:var(--red); color:#fff;" id="btn-submit" disabled>Submit Findings</button>
+    <button class="btn" onclick="closeModals()">Back to Office</button>
+  </div>
+
+<script>
+// --- GAME STATE ---
+let budget = 12;
+let investigated = new Set();
+let currentTarget = null;
+let gameState = 'START'; 
+
+const AREAS = [
+  { id:'user_permissions', name:'HR & Roles', cost:2, color:'#3fb950', desc:'Review user permissions.', evidence:'All 230 users have standard export rights.' },
+  { id:'access_logs', name:'Access Logs', cost:2, color:'#58a6ff', desc:'Review access controls.', evidence:'No role-based restrictions on export.' },
+  { id:'export_trail', name:'Export Audit', cost:2, color:'#d29922', desc:'Review data exports.', evidence:'Massive export on 14 March. No alerts.' },
+  { id:'dlp_config', name:'DLP Console', cost:3, color:'#f85149', desc:'Review DLP.', evidence:'DLP system NEVER configured.' },
+  { id:'change_control', name:'Change Control', cost:1, color:'#8b949e', desc:'Review changes.', evidence:'All changes approved properly.' },
+  { id:'input_validation', name:'Data Entry', cost:1, color:'#8b949e', desc:'Review inputs.', evidence:'Zero unauthorised entries.' }
+];
+
+// --- ISOMETRIC ENGINE ---
+const canvas = document.getElementById('game-canvas');
+const ctx = canvas.getContext('2d');
+let cw, ch;
+
+// Grid & Camera
+const TILE_W = 120;
+const TILE_H = 60;
+let cameraX = 0, cameraY = 0;
+
+// Player (Cartesian coordinates)
+const player = { x: 0, y: 0, speed: 4 };
+const keys = { w:false, a:false, s:false, d:false };
+const rooms = [];
+
+function initWorld() {
+  cw = canvas.width = window.innerWidth;
+  ch = canvas.height = window.innerHeight;
+  // Place rooms in a 2D grid
+  rooms.length = 0;
+  AREAS.forEach((area, i) => {
+    rooms.push({ ...area, cx: (i % 3) * 300 - 300, cy: Math.floor(i / 3) * 300 - 150, size: 100 });
+  });
+}
+window.addEventListener('resize', initWorld);
+initWorld();
+
+// Helper: Convert Cartesian (x,y) to Isometric screen (sx, sy)
+function toIso(x, y) {
+  return {
+    sx: (x - y) * (TILE_W / 200) + cw / 2 - cameraX,
+    sy: (x + y) * (TILE_H / 200) + ch / 2 - cameraY
+  };
+}
+
+// Helper: Draw an isometric block
+function drawIsoBlock(x, y, size, height, color, isDone) {
+  const top = toIso(x, y);
+  const left = toIso(x - size, y);
+  const right = toIso(x + size, y);
+  const bottom = toIso(x, y + size);
+  const pTop = top.sy - height, pLeft = left.sy - height, pRight = right.sy - height, pBottom = bottom.sy - height;
+
+  // Left Face
+  ctx.fillStyle = isDone ? '#06100a' : adjustColor(color, -40);
+  ctx.beginPath(); ctx.moveTo(left.sx, left.sy); ctx.lineTo(bottom.sx, bottom.sy); ctx.lineTo(bottom.sx, pBottom); ctx.lineTo(left.sx, pLeft); ctx.fill();
+  
+  // Right Face
+  ctx.fillStyle = isDone ? '#0a1a10' : adjustColor(color, -20);
+  ctx.beginPath(); ctx.moveTo(bottom.sx, bottom.sy); ctx.lineTo(right.sx, right.sy); ctx.lineTo(right.sx, pRight); ctx.lineTo(bottom.sx, pBottom); ctx.fill();
+
+  // Top Face
+  ctx.fillStyle = isDone ? '#0e2416' : color;
+  ctx.beginPath(); ctx.moveTo(top.sx, pTop); ctx.lineTo(right.sx, pRight); ctx.lineTo(bottom.sx, pBottom); ctx.lineTo(left.sx, pLeft); ctx.fill();
+  
+  // Outline
+  ctx.strokeStyle = isDone ? '#3fb950' : '#ffffff22';
+  ctx.lineWidth = 2; ctx.stroke();
+}
+
+function adjustColor(color, amount) {
+  return color; // Simplified for prototype, assume solid hex
+}
+
+window.addEventListener('keydown', e => {
+  if(gameState !== 'PLAY') return;
+  const k = e.key.toLowerCase();
+  if(keys.hasOwnProperty(k)) keys[k] = true;
+  if(k === 'e') tryInteract();
+  if(k === 'c') toggleClipboard();
+});
+window.addEventListener('keyup', e => {
+  const k = e.key.toLowerCase();
+  if(keys.hasOwnProperty(k)) keys[k] = false;
+});
+
+function update() {
+  if (gameState !== 'PLAY') return;
+  
+  // Isometric movement (WASD mapped to diagonal grid movement)
+  if (keys.w) { player.x -= player.speed; player.y -= player.speed; }
+  if (keys.s) { player.x += player.speed; player.y += player.speed; }
+  if (keys.a) { player.x -= player.speed; player.y += player.speed; }
+  if (keys.d) { player.x += player.speed; player.y -= player.speed; }
+
+  // Camera follows player
+  const pIso = toIso(player.x, player.y);
+  cameraX += (pIso.sx - cw/2) * 0.1;
+  cameraY += (pIso.sy - ch/2) * 0.1;
+
+  // Collision/Proximity checking
+  currentTarget = null;
+  for (let r of rooms) {
+    if (Math.abs(player.x - r.cx) < r.size && Math.abs(player.y - r.cy) < r.size) {
+      currentTarget = r; break;
+    }
+  }
+}
+
+function draw() {
+  ctx.clearRect(0, 0, cw, ch);
+  if (gameState === 'START') return;
+
+  // Sort objects by Y depth for correct isometric overlap
+  const renderList = [
+    ...rooms.map(r => ({ ...r, type: 'room', depth: r.cx + r.cy })),
+    { x: player.x, y: player.y, type: 'player', depth: player.x + player.y }
+  ].sort((a, b) => a.depth - b.depth);
+
+  renderList.forEach(obj => {
+    if (obj.type === 'room') {
+      const isDone = investigated.has(obj.id);
+      drawIsoBlock(obj.cx, obj.cy, obj.size, 80, obj.color, isDone);
+      
+      // Label
+      const labelPos = toIso(obj.cx, obj.cy);
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(obj.name, labelPos.sx, labelPos.sy - 100);
+      
+      if(currentTarget && currentTarget.id === obj.id) {
+        ctx.fillStyle = '#ffcc00'; ctx.fillText("Press E", labelPos.sx, labelPos.sy - 120);
+      }
+    } else if (obj.type === 'player') {
+      // Draw Player as a small cylinder/block
+      drawIsoBlock(obj.x, obj.y, 20, 40, '#ffffff', false);
+    }
+  });
+}
+
+function loop() { update(); draw(); requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+
+// --- UI LOGIC ---
+function startGame() { closeModals(); document.getElementById('hud').style.display = 'block'; gameState = 'PLAY'; }
+function tryInteract() {
+  if (!currentTarget) return;
+  gameState = 'MENU'; keys.w = keys.a = keys.s = keys.d = false;
+  const r = currentTarget; const isDone = investigated.has(r.id);
+  document.getElementById('room-name').textContent = r.name;
+  document.getElementById('room-desc').textContent = r.desc;
+  const evBox = document.getElementById('room-evidence'), btn = document.getElementById('btn-investigate');
+  
+  if (isDone) { evBox.style.display = 'block'; evBox.innerHTML = `<strong>Evidence:</strong> ${r.evidence}`; btn.style.display = 'none'; } 
+  else { evBox.style.display = 'none'; btn.style.display = 'inline-block'; btn.textContent = `Investigate (${r.cost} pts)`; btn.disabled = budget < r.cost; }
+  
+  document.getElementById('backdrop').classList.add('active'); document.getElementById('m-interact').classList.add('active');
+}
+function processInvestigation() {
+  if (budget >= currentTarget.cost && !investigated.has(currentTarget.id)) {
+    budget -= currentTarget.cost; investigated.add(currentTarget.id);
+    document.getElementById('hud-budget').textContent = budget; tryInteract();
+  }
+}
+function toggleClipboard() {
+  if (gameState === 'PLAY') {
+    gameState = 'MENU'; keys.w = keys.a = keys.s = keys.d = false;
+    const list = document.getElementById('clip-findings'); list.innerHTML = '';
+    if (investigated.size === 0) list.innerHTML = 'No evidence collected yet.';
+    else investigated.forEach(id => { const r = AREAS.find(a => a.id === id); list.innerHTML += `<div style="margin-bottom:10px;"><strong>${r.name}:</strong> ${r.evidence}</div>`; });
+    document.getElementById('btn-submit').disabled = investigated.size < 2;
+    document.getElementById('backdrop').classList.add('active'); document.getElementById('m-clipboard').classList.add('active');
+  } else closeModals();
+}
+function closeModals() { document.querySelectorAll('.modal').forEach(m => m.classList.remove('active')); document.getElementById('backdrop').classList.remove('active'); gameState = 'PLAY'; }
+</script>
+</body>
+</html>
